@@ -133,14 +133,6 @@ body.trim-yt .card .stage iframe { inset: auto; left: 0; top: -100px; height: ca
   .card .scrub { position: absolute; left: 50%; transform: translateX(-50%); bottom: 2px; margin: 0;
     width: min(100vw, calc((100dvh - 94px) * 16 / 9)); }
 }
-@media (orientation: landscape) {
-  body.fs .card .info, body.fs .card .actions, body.fs .card .bg { display: none; }
-  body.fs .card .stage { position: absolute; top: 62px; left: 50%; transform: translateX(-50%); margin: 0;
-    width: min(100vw, calc((100dvh - 98px) * 16 / 9)); aspect-ratio: 16/9; border-radius: 0; box-shadow: none; }
-  body.fs .card .scrub { position: absolute; left: 50%; transform: translateX(-50%); bottom: 4px; margin: 0;
-    width: min(100vw, calc((100dvh - 98px) * 16 / 9)); }
-}
-
 /* PC / tablet: big centred video with the details underneath */
 @media (min-width: 700px) and (min-height: 521px) {
   .card .stage, .card .info, .card .scrub { width: min(calc(100% - 180px), calc((100dvh - 240px) * 16 / 9)); margin: 0 auto; }
@@ -149,4 +141,54 @@ body.trim-yt .card .stage iframe { inset: auto; left: 0; top: -100px; height: ca
   .card .info { padding: 18px 0 0; }
   .card h2 { font-size: 26px; }
   .card .actions { right: 28px; bottom: auto; top: 50%; transform: translateY(-50%); }
+}
+
+/* ---------- Full-screen video mode (the ⛶ button) ----------
+   The video is made as large as the screen allows and every control sits AROUND it, never on top of it
+   (YouTube's rules don't allow covering the player). Swiping between trailers still works. */
+body.immersive, body.immersive #feed { background: #000; }
+body.immersive .card { background: #000; }
+body.immersive .card .bg, body.immersive .card .meta, body.immersive .card .overview, body.immersive .card .stream,
+body.immersive .card .chips-row, body.immersive .card .seen, body.immersive .card .why { display: none; }
+body.immersive .card .stage { box-shadow: none; }
+#btnFull.on { background: #ffffff; color: #111; }
+
+/* Upright phones: video in the middle, slim title + buttons underneath */
+body.immersive .card { --w: min(100vw, calc((100dvh - 64px - 92px - 70px - env(safe-area-inset-bottom)) * 16 / 9));
+  justify-content: center; padding: 64px 0 calc(env(safe-area-inset-bottom) + 92px); }
+body.immersive .card .stage, body.immersive .card .scrub, body.immersive .card .info {
+  position: relative; inset: auto; transform: none; margin: 0 auto; width: var(--w); }
+body.immersive .card .stage { aspect-ratio: 16/9; }
+body.immersive .card .scrub { padding: 0 10px; margin-top: 2px; }
+body.immersive .card .info { display: block; padding: 4px 14px 0; }
+body.immersive .card h2 { font-size: 17px; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.immersive .card .actions { display: flex; position: absolute; top: auto; right: auto; left: 50%;
+  bottom: calc(env(safe-area-inset-bottom) + 10px); transform: translateX(-50%); flex-direction: row; gap: 30px; }
+body.immersive .card .actions .ico { width: 44px; height: 44px; font-size: 20px; }
+
+/* PC, tablets and other landscape screens that aren't extra-wide: title and buttons share one row under the video */
+@media (orientation: landscape) and (max-aspect-ratio: 39/20) {
+  body.immersive .card { --w: min(100vw, calc((100dvh - 64px - 62px - 30px - env(safe-area-inset-bottom)) * 16 / 9));
+    padding: 64px 0 calc(env(safe-area-inset-bottom) + 62px); }
+  body.immersive .card .info { position: absolute; left: calc(50% - var(--w) / 2); bottom: calc(env(safe-area-inset-bottom) + 18px);
+    width: calc(var(--w) - 200px); margin: 0; padding: 0 0 0 10px; }
+  body.immersive .card h2 { font-size: 20px; }
+  body.immersive .card .actions { left: auto; right: calc(50% - var(--w) / 2); transform: none; bottom: calc(env(safe-area-inset-bottom) + 8px); gap: 14px; }
+  body.immersive .card .actions button { font-size: 0; gap: 0; }
+}
+
+/* Wide screens (phone sideways, ultrawide monitors): video fills the height, controls in the side margins */
+@media (min-aspect-ratio: 39/20) {
+  body.immersive .card { padding: 0; }
+  body.immersive .card .stage { position: absolute; top: 0; left: 50%; transform: translateX(-50%); margin: 0;
+    width: calc((100dvh - 30px) * 16 / 9); }
+  body.immersive .card .scrub { position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); margin: 0;
+    width: calc((100dvh - 30px) * 16 / 9); }
+  body.immersive .card .info { display: none; }
+  body.immersive .card .actions { left: auto; right: 0; top: 50%; bottom: auto; transform: translateY(-50%);
+    width: calc((100vw - (100dvh - 30px) * 16 / 9) / 2); flex-direction: column; align-items: center; gap: 14px; }
+  body.immersive #topbar { flex-direction: column; justify-content: center; top: 0; bottom: 0; right: auto; padding: 0;
+    width: calc((100vw - (100dvh - 30px) * 16 / 9) / 2); background: none; opacity: 1; gap: 12px; }
+  body.immersive #topbar .spacer, body.immersive #filterLabel { display: none; }
+  body.immersive #topbar .pill { width: 40px; height: 40px; padding: 0; display: grid; place-items: center; }
 }

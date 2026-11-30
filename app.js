@@ -577,16 +577,35 @@ function toggleSound() {
 }
 $('#btnSound').onclick = toggleSound;
 
-// Full screen (PC and Android; iPhone Safari doesn't allow it for web pages, so the button hides there)
+// ---------- full-screen video mode (⛶) ----------
+// Our own layout (body.immersive) makes the video as big as possible with the controls around it. Where the browser
+// allows it we also go truly full screen and, on phones, turn to landscape. iPhone doesn't allow either for web
+// pages, so there it's the layout only (turn the phone yourself for the biggest picture).
 const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
-function toggleFullscreen() {
+let immersive = false, wentFullscreen = false;
+async function setImmersive(on) {
+  immersive = on;
+  document.body.classList.toggle('immersive', on);
+  $('#btnFull').classList.toggle('on', on);
+  $('#btnFull').setAttribute('aria-label', on ? 'Exit full screen' : 'Full screen');
   const d = document.documentElement;
-  if (fsEl()) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
-  else (d.requestFullscreen || d.webkitRequestFullscreen)?.call(d)?.catch?.(() => {});
+  if (on && !fsEl() && (document.fullscreenEnabled || document.webkitFullscreenEnabled)) {
+    try {
+      await (d.requestFullscreen || d.webkitRequestFullscreen).call(d, { navigationUI: 'hide' });
+      wentFullscreen = true;
+      if (matchMedia('(pointer: coarse)').matches) await screen.orientation?.lock?.('landscape').catch(() => {});
+    } catch {}
+  } else if (!on) {
+    try { screen.orientation?.unlock?.(); } catch {}
+    if (fsEl()) { try { await (document.exitFullscreen || document.webkitExitFullscreen).call(document); } catch {} }
+    wentFullscreen = false;
+  }
+  // the layout changed size: snap back onto the trailer that was playing
+  setTimeout(() => active?.scrollIntoView({ block: 'start' }), 250);
 }
-if (!(document.fullscreenEnabled || document.webkitFullscreenEnabled)) $('#btnFull').classList.add('hidden');
-$('#btnFull').onclick = toggleFullscreen;
-const onFs = () => document.body.classList.toggle('fs', !!fsEl());
+$('#btnFull').onclick = () => setImmersive(!immersive);
+// Leaving browser full screen another way (Back gesture, Esc) also leaves the mode
+const onFs = () => { document.body.classList.toggle('fs', !!fsEl()); if (!fsEl() && wentFullscreen && immersive) setImmersive(false); };
 document.addEventListener('fullscreenchange', onFs);
 document.addEventListener('webkitfullscreenchange', onFs);
 
@@ -606,7 +625,8 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'arrowright' || k === 'l') seekBy(5);
   else if (k === 'arrowleft' || k === 'h') seekBy(-5);
   else if (k === 'm') toggleSound();
-  else if (k === 'f') toggleFullscreen();
+  else if (k === 'f') setImmersive(!immersive);
+  else if (k === 'escape' && immersive) setImmersive(false);
   else return;
   e.preventDefault();
 });
