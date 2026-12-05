@@ -14,7 +14,7 @@ const LS = {
 };
 
 let apiKey = LS.get('key', '');
-let filters = Object.assign({ sort: 'rec', windowDays: 30, release: 'new', lang: 'en', genres: [], hideWatched: true }, LS.get('filters', {}));
+let filters = Object.assign({ sort: 'rec', windowDays: 30, release: 'new', yearFrom: new Date().getFullYear() - 3, yearTo: new Date().getFullYear(), lang: 'en', genres: [], hideWatched: true }, LS.get('filters', {}));
 if (filters.release === 'all') filters.release = 'new'; // old 'Any' setting let classic films in; reset to the default
 let taste = LS.get('taste', {});        // genreId -> weight
 let history = LS.get('history', {});    // movieId -> summary (watched trailers)
@@ -135,6 +135,11 @@ function discoverParams() {
   } else if (filters.release === 'upcoming') {
     p['primary_release_date.gte'] = ymd(new Date(now + DAY));
     p['primary_release_date.lte'] = ymd(new Date(now + 540 * DAY));
+  } else if (filters.release === 'range') {
+    // films already out, released between the two chosen years
+    const [from, to] = yearRange();
+    p['primary_release_date.gte'] = from + '-01-01';
+    p['primary_release_date.lte'] = [to + '-12-31', ymd(new Date())].sort()[0];
   }
   if (filters.sort === 'rated') p['vote_count.gte'] = 50; // skip films rated 10/10 by two people
   if (filters.lang) p.with_original_language = filters.lang;
@@ -154,9 +159,19 @@ function pickTrailer(vids) {
 
 // Double-check the movie's own release date: TMDB's date filter can let old films through on a re-release
 // (e.g. an anniversary re-release), so they'd show with their original date from years ago.
+// The chosen year range, in order (someone may pick "2026 to 2023").
+function yearRange() {
+  const thisYear = new Date().getFullYear();
+  const f = Math.min(Math.max(+filters.yearFrom || thisYear - 3, 1900), thisYear), t = Math.min(Math.max(+filters.yearTo || thisYear, 1900), thisYear);
+  return f <= t ? [f, t] : [t, f];
+}
 function inRelease(m) {
   const back = { new: 90, year: 365 }[filters.release];
   const d = m.release_date;
+  if (filters.release === 'range') {
+    const [from, to] = yearRange();
+    return !!d && d <= ymd(new Date()) && d >= from + '-01-01' && d <= to + '-12-31';
+  }
   if (filters.release === 'upcoming') return !!d && d > ymd(new Date());
   if (back) return !!d && d >= ymd(new Date(Date.now() - back * DAY));
   return true;
@@ -191,7 +206,7 @@ function rank(batch) {
 //  - Other sorts: strictly in order, since the order is the point.
 function nextPage() {
   const mode = filters.sort === 'random' ? 'random' : filters.sort === 'rec' ? 'mixed' : 'order';
-  const cap = mode === 'random' ? (filters.release === 'any' || filters.release === 'year' ? 60 : 500) : 500;
+  const cap = mode === 'random' ? (filters.release === 'any' || filters.release === 'year' || filters.release === 'range' ? 60 : 500) : 500;
   const last = totalPages ? Math.min(totalPages, cap) : 0;
   if (mode === 'order' || (!last && mode === 'mixed' && pagesDone.size)) {
     let p = 1; while (pagesDone.has(p)) p++;
@@ -639,6 +654,7 @@ let draft = null;
 function updateFilterLabel() {
   const SORT_LABEL = { random: 'Surprise', popular: 'Popular', oldest: 'Oldest first', newest: 'Newest first', trailer: 'New trailers', rated: 'Top rated' };
   let t = REL_LABEL[filters.release] || 'New';
+  if (filters.release === 'range') { const [f, to] = yearRange(); t = f === to ? String(f) : `${f}–${to}`; }
   if (SORT_LABEL[filters.sort]) t += ' · ' + SORT_LABEL[filters.sort];
   if (filters.genres.length === 1) t += ' · ' + (genreName(filters.genres[0]) || '');
   else if (filters.genres.length > 1) t += ' · ' + filters.genres.length + ' genres';
@@ -648,6 +664,10 @@ function paintSheet() {
   document.querySelectorAll('#windowSeg button').forEach((b) => b.classList.toggle('on', +b.dataset.w === draft.windowDays));
   document.querySelectorAll('#sortSeg button').forEach((b) => b.classList.toggle('on', b.dataset.s === (draft.sort || 'rec')));
   document.querySelectorAll('#releaseSeg button').forEach((b) => b.classList.toggle('on', b.dataset.r === draft.release));
+  $('#yearsBox').classList.toggle('hidden', draft.release !== 'range');
+  $('#yearFrom').value = draft.yearFrom; $('#yearTo').value = draft.yearTo;
+  const lo = Math.min(draft.yearFrom, draft.yearTo), hi = Math.max(draft.yearFrom, draft.yearTo);
+  document.querySelectorAll('#yearPresets button').forEach((b) => b.classList.toggle('on', +b.dataset.from === lo && +b.dataset.to === hi));
   document.querySelectorAll('#langSeg button').forEach((b) => b.classList.toggle('on', b.dataset.lang === (draft.lang || '')));
   $('#genreChips').innerHTML = genres.map((g) => `<button data-g="${g.id}" class="${draft.genres.includes(g.id) ? 'on' : ''}">${esc(g.name)}</button>`).join('');
   $('#hideWatched').checked = draft.hideWatched;
@@ -656,6 +676,18 @@ $('#btnFilters').onclick = () => { draft = JSON.parse(JSON.stringify(filters)); 
   $('#regionSel').value = region; paintCinema(region, cinema.chain); $('#placeInput').value = cinema.place; $('#filterSheet').classList.remove('hidden'); };
 $('#windowSeg').onclick = (e) => { const b = e.target.closest('button'); if (b) { draft.windowDays = +b.dataset.w; paintSheet(); } };
 $('#sortSeg').onclick = (e) => { const b = e.target.closest('button'); if (b) { draft.sort = b.dataset.s; paintSheet(); } };
+// Year range: two dropdowns plus one-tap presets
+(function setupYears() {
+  const thisYear = new Date().getFullYear();
+  const opts = Array.from({ length: thisYear - 1919 }, (_, i) => thisYear - i).map((y) => `<option value="${y}">${y}</option>`).join('');
+  $('#yearFrom').innerHTML = opts; $('#yearTo').innerHTML = opts;
+  const presets = [['This year', thisYear, thisYear], ['Last 2 years', thisYear - 1, thisYear], ['Last 5 years', thisYear - 4, thisYear],
+    ['2020s', 2020, Math.min(2029, thisYear)], ['2010s', 2010, 2019], ['2000s', 2000, 2009], ['1990s', 1990, 1999], ['1980s', 1980, 1989]];
+  $('#yearPresets').innerHTML = presets.map(([l, f, t]) => `<button data-from="${f}" data-to="${t}">${l}</button>`).join('');
+})();
+$('#yearPresets').onclick = (e) => { const b = e.target.closest('button'); if (b) { draft.yearFrom = +b.dataset.from; draft.yearTo = +b.dataset.to; paintSheet(); } };
+$('#yearFrom').onchange = (e) => { draft.yearFrom = +e.target.value; paintSheet(); };
+$('#yearTo').onchange = (e) => { draft.yearTo = +e.target.value; paintSheet(); };
 $('#releaseSeg').onclick = (e) => { const b = e.target.closest('button'); if (b) { draft.release = b.dataset.r; paintSheet(); } };
 $('#langSeg').onclick = (e) => { const b = e.target.closest('button'); if (b) { draft.lang = b.dataset.lang; paintSheet(); } };
 $('#genreChips').onclick = (e) => {

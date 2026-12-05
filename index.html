@@ -70,6 +70,15 @@
       <button data-r="new">Out in last 3 months + coming soon</button>
       <button data-r="year">Out in last year + coming soon</button>
       <button data-r="any">All years (incl. old films)</button>
+      <button data-r="range">📅 Choose years (released only)</button>
+    </div>
+    <div id="yearsBox" class="years hidden">
+      <div class="year-row">
+        <label>From <select id="yearFrom" aria-label="From year"></select></label>
+        <label>To <select id="yearTo" aria-label="To year"></select></label>
+      </div>
+      <div id="yearPresets" class="seg"></div>
+      <p class="hint">Only films that are already out. Pair with 🎲 Surprise me to explore an era, and set <b>Trailer uploaded</b> to <b>Any time</b> for older films.</p>
     </div>
 
     <h3>Trailer uploaded <small>(to YouTube)</small></h3>
