@@ -29,6 +29,6 @@ Without the shared server, on first launch each person pastes their own TMDB **A
 - Trailers autoplay muted, since browsers block autoplay with sound. Tap 🔇 to turn sound on.
 
 ## Updating
-Edit the files and push. The service worker uses network-first loading, so phones pick up changes on the next launch.
+Edit the files and push. When you change `app.js`, `style.css` or `config.js`, bump the version number in **both** `sw.js` (`VERSION`) and the `?v=` numbers in `index.html`, so phones never mix an old script with a new page. The service worker checks the server on every launch, so phones pick up changes the next time the app is opened.
 
 This product uses the TMDB API but is not endorsed or certified by TMDB.
