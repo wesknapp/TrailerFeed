@@ -20,6 +20,7 @@ const ROUTES = [
   { re: /^\/3\/genre\/movie\/list$/, ttl: 7 * 86400 },
   { re: /^\/3\/discover\/movie$/, ttl: 30 * 60 },
   { re: /^\/3\/movie\/\d{1,9}$/, ttl: 6 * 3600 },
+  { re: /^\/3\/search\/movie$/, ttl: 3600 },
 ];
 
 // Query parameters the app sends, each with the exact shape allowed. Anything else is dropped, and a value that
@@ -38,6 +39,8 @@ const PARAMS = {
   'primary_release_date.lte': DATE,
   'vote_count.gte': /^\d{1,5}$/,
   append_to_response: /^(videos|release_dates|watch\/providers)(,(videos|release_dates|watch\/providers)){0,2}$/,
+  // film search text: up to 100 characters, no control characters or angle brackets
+  query: /^[^\u0000-\u001f<>]{1,100}$/u,
 };
 
 // Per-visitor limit. Counts live in memory per Cloudflare server, so it's a soft limit, which is enough to stop casual abuse.

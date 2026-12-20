@@ -15,7 +15,7 @@
 <link rel="icon" href="icons/logo.svg" type="image/svg+xml">
 <link rel="icon" href="icons/favicon-32.png" sizes="32x32" type="image/png">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-<link rel="stylesheet" href="style.css?v=26">
+<link rel="stylesheet" href="style.css?v=27">
 </head>
 <body>
 
@@ -40,7 +40,8 @@
   <button id="btnFilters" class="pill" aria-label="Filters">⚙︎ <span id="filterLabel">Past month</span></button>
   <div class="spacer"></div>
   <button id="btnFull" class="icon-btn" aria-label="Full screen" title="Full screen (F)">⛶</button>
-  <button id="btnSaved" class="icon-btn" aria-label="Saved">♥</button>
+  <button id="btnSearch" class="icon-btn" aria-label="Search films" title="Search (/)">🔍</button>
+  <button id="btnSaved" class="icon-btn" aria-label="Watchlist">♥</button>
   <button id="btnSound" class="icon-btn" aria-label="Sound">🔇</button>
 </header>
 
@@ -127,13 +128,23 @@
 <!-- Saved / history sheet -->
 <div id="savedSheet" class="sheet hidden">
   <div class="sheet-inner">
-    <div class="sheet-head"><h2>Your list</h2><button class="close" data-close="savedSheet">✕</button></div>
+    <div class="sheet-head"><h2>Watchlist</h2><button class="close" data-close="savedSheet">✕</button></div>
+    <input id="listSearch" class="search-input" type="search" placeholder="Search your lists" autocomplete="off" enterkeyhint="search">
     <div class="seg" id="listSeg">
-      <button data-l="liked" class="on">Saved</button>
+      <button data-l="liked" class="on">Watchlist</button>
       <button data-l="soon">Coming soon</button>
       <button data-l="watched">Watched</button>
     </div>
     <div id="listBody" class="list"></div>
+  </div>
+</div>
+
+<!-- Search -->
+<div id="searchSheet" class="sheet hidden">
+  <div class="sheet-inner">
+    <div class="sheet-head"><h2>Find a film</h2><button class="close" data-close="searchSheet">✕</button></div>
+    <input id="searchInput" class="search-input" type="search" placeholder="Film title, e.g. Dune" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+    <div id="searchResults" class="list"><div class="none">Type a film’s name to find its trailer.</div></div>
   </div>
 </div>
 
@@ -148,7 +159,7 @@
   </div>
 </div>
 
-<script src="config.js?v=26"></script>
-<script src="app.js?v=26"></script>
+<script src="config.js?v=27"></script>
+<script src="app.js?v=27"></script>
 </body>
 </html>

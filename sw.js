@@ -1,6 +1,6 @@
 // Caches the app shell so it opens instantly and works offline; TMDB/YouTube always go to the network.
 // VERSION must match the ?v= numbers in index.html (bump both on each release).
-const VERSION = '26';
+const VERSION = '27';
 const CACHE = 'trailerfeed-v' + VERSION;
 const SHELL = ['./', 'index.html', `style.css?v=${VERSION}`, `config.js?v=${VERSION}`, `app.js?v=${VERSION}`,
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/logo.svg'];

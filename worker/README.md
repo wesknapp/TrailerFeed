@@ -54,7 +54,7 @@ window.TRAILERFEED_CONFIG = {
 
 ## What it allows
 Only these TMDB requests (anything else gets "Not available through this server"):
-`/3/genre/movie/list`, `/3/discover/movie`, `/3/movie/{id}` (with videos, release dates and streaming info).
+`/3/genre/movie/list`, `/3/discover/movie`, `/3/movie/{id}` (with videos, release dates and streaming info), `/3/search/movie`.
 Other websites are blocked, and each visitor is limited to 240 requests a minute.
 
 ## Deploying from the command line instead (optional)

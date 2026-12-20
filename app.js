@@ -353,7 +353,7 @@ const showtimesUrl = (title) => 'https://www.google.com/search?q=' +
   encodeURIComponent(`${title} ${cinemaName() ? cinemaName() + ' ' + timesWord() : timesWord() + ' near me'}`);
 
 // ---------- cards ----------
-function renderCard(m) {
+function renderCard(m, after) {
   items.set(m.id, m);
   const el = document.createElement('section');
   el.className = 'card';
@@ -403,8 +403,9 @@ function renderCard(m) {
     else if (act === 'nope') nope(m, el);
     else if (act === 'yt') openExt('https://www.youtube.com/watch?v=' + m.trailer.key);
   };
-  feed.appendChild(el);
+  if (after && after.parentNode === feed) after.after(el); else feed.appendChild(el);
   io.observe(el);
+  return el;
 }
 
 const summary = (m) => ({ id: m.id, title: m.title, poster: m.poster_path, date: m.release_date, key: m.trailer.key, t: Date.now(),
@@ -641,6 +642,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'arrowleft' || k === 'h') seekBy(-5);
   else if (k === 'm') toggleSound();
   else if (k === 'f') setImmersive(!immersive);
+  else if (k === '/') openSearch();
   else if (k === 'escape' && immersive) setImmersive(false);
   else return;
   e.preventDefault();
@@ -727,30 +729,97 @@ $('#changeKey').onclick = () => { $('#filterSheet').classList.add('hidden'); sho
 
 // ---------- saved / watched sheet ----------
 let listMode = 'liked';
+// ---------- open any film's trailer in the feed (search results, watchlist) ----------
+// Fetches the film, puts its card right after the one you're on (or jumps to it if it's already in the feed)
+// and scrolls there, so it plays like any other trailer. Swiping on carries on with the normal feed.
+async function showMovie(id) {
+  const existing = feed.querySelector(`.card[data-id="${+id}"]`);
+  if (existing) { existing.scrollIntoView({ behavior: 'smooth' }); return; }
+  status('Loading trailer…');
+  try {
+    const v = await tmdb(`/movie/${+id}`, { language: 'en-US', append_to_response: 'videos,release_dates,watch/providers' });
+    const t = pickTrailer(v.videos?.results);
+    if (!t) { status('Sorry, there’s no trailer for “' + (v.title || 'that film') + '” yet.'); setTimeout(() => status(''), 3500); return; }
+    const m = { id: v.id, title: v.title, overview: v.overview, release_date: v.release_date, backdrop_path: v.backdrop_path, poster_path: v.poster_path,
+      vote_count: v.vote_count, vote_average: v.vote_average, genre_ids: (v.genres || []).map((g) => g.id),
+      trailer: t, local: localRelease(v), providers: v['watch/providers']?.results?.[region] || null };
+    seen.add(m.id);
+    feed.querySelector('.empty')?.remove();
+    const el = renderCard(m, active);
+    status('');
+    requestAnimationFrame(() => el.scrollIntoView({ behavior: 'smooth' }));
+  } catch (e) {
+    status("Couldn't load that trailer. Check your connection and try again."); setTimeout(() => status(''), 3500);
+  }
+}
+
+// ---------- search ----------
+let searchTimer = 0, searchSeq = 0;
+function openSearch() {
+  $('#searchSheet').classList.remove('hidden');
+  setTimeout(() => $('#searchInput').focus(), 50);
+}
+async function runSearch() {
+  const q = $('#searchInput').value.trim();
+  const seq = ++searchSeq;
+  if (q.length < 2) { $('#searchResults').innerHTML = '<div class="none">Type a film’s name to find its trailer.</div>'; return; }
+  $('#searchResults').innerHTML = '<div class="none">Searching…</div>';
+  try {
+    const data = await tmdb('/search/movie', { query: q.slice(0, 100), language: 'en-US', include_adult: 'false', page: 1 });
+    if (seq !== searchSeq) return; // a newer search has started
+    const rs = (data.results || []).slice(0, 20);
+    $('#searchResults').innerHTML = rs.length ? rs.map((x) => `
+      <div class="row" data-open="${+x.id}" role="button" tabindex="0" aria-label="Play trailer for ${esc(x.title)}">
+        ${img('w92', x.poster_path) ? `<img src="${img('w92', x.poster_path)}" alt="" loading="lazy">` : '<div class="noimg"></div>'}
+        <div><div class="t">${esc(x.title)}</div><div class="s">${esc((x.release_date || '').slice(0, 4) || 'Year unknown')}${liked[x.id] ? ' · ♥ In your watchlist' : ''}</div></div>
+        <div class="row-btns"><span class="play">▶</span></div>
+      </div>`).join('') : `<div class="none">No films found for “${esc(q)}”.</div>`;
+  } catch {
+    if (seq === searchSeq) $('#searchResults').innerHTML = '<div class="none">Search isn’t available right now. Try again in a moment.</div>';
+  }
+}
+$('#btnSearch').onclick = openSearch;
+$('#searchInput').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 350); };
+$('#searchInput').onkeydown = (e) => { if (e.key === 'Enter') { clearTimeout(searchTimer); runSearch(); $('#searchInput').blur(); } };
+$('#searchResults').onclick = (e) => {
+  const row = e.target.closest('[data-open]'); if (!row) return;
+  $('#searchSheet').classList.add('hidden');
+  showMovie(+row.dataset.open);
+};
+$('#searchResults').onkeydown = (e) => { if (e.key === 'Enter' && e.target.dataset.open) e.target.click(); };
+
 function paintList() {
   document.querySelectorAll('#listSeg button').forEach((b) => b.classList.toggle('on', b.dataset.l === listMode));
   const today = ymd(new Date());
   const when = (x) => x.calDate || (x.date > today ? x.date : null);
   let src;
+  const q = ($('#listSearch').value || '').trim().toLowerCase();
   if (listMode === 'soon') src = Object.values(liked).filter((x) => when(x) && when(x) > today).sort((a, b) => when(a).localeCompare(when(b)));
   else src = Object.values(listMode === 'liked' ? liked : history).sort((a, b) => b.t - a.t);
-  const empty = { liked: 'Tap ♥ on a trailer to save it here.', soon: 'Saved movies that aren\'t out yet show here, soonest first.', watched: 'Trailers you watch for 15s+ show up here.' }[listMode];
+  if (q) src = src.filter((x) => String(x.title).toLowerCase().includes(q));
+  const empty = q ? 'Nothing in this list matches “' + esc(q) + '”.' : { liked: 'Tap ♥ Save on a trailer, or find a film with 🔍, to add it here.', soon: 'Saved movies that aren\'t out yet show here, soonest first.', watched: 'Trailers you watch for 15s+ show up here.' }[listMode];
   $('#listBody').innerHTML = src.length ? src.map((x) => `
-    <div class="row" data-id="${+x.id}">
+    <div class="row" data-open="${+x.id}" role="button" tabindex="0" aria-label="Play trailer for ${esc(x.title)}">
       ${img('w92', x.poster) ? `<img src="${img('w92', x.poster)}" alt="" loading="lazy">` : '<div class="noimg"></div>'}
       <div><div class="t">${esc(x.title)}</div><div class="s">${esc(x.relText || (x.date ? fmtDate(x.date) : ''))}${listMode === 'soon' ? ' · in ' + daysFrom(when(x)) + ' days' : ''}</div></div>
       <div class="row-btns">
         ${when(x) && when(x) > today ? `<button data-cal="${+x.id}" aria-label="Add to calendar">📅</button>` : ''}
-        <a href="https://www.youtube.com/watch?v=${esc(x.key)}" target="_blank" rel="noopener">▶ Trailer</a>
+        <span class="play">▶</span>
       </div>
     </div>`).join('') : `<div class="none">${empty}</div>`;
 }
 $('#listBody').onclick = (e) => {
-  const b = e.target.closest('[data-cal]'); if (!b) return;
-  const x = liked[b.dataset.cal] || history[b.dataset.cal]; if (!x) return;
-  openCal({ id: x.id, title: x.title, key: x.key, calDate: x.calDate || x.date, calKind: x.calKind || 'release' });
+  const b = e.target.closest('[data-cal]');
+  if (b) {
+    const x = liked[b.dataset.cal] || history[b.dataset.cal]; if (!x) return;
+    return openCal({ id: x.id, title: x.title, key: x.key, calDate: x.calDate || x.date, calKind: x.calKind || 'release' });
+  }
+  const row = e.target.closest('[data-open]');
+  if (row) { $('#savedSheet').classList.add('hidden'); showMovie(+row.dataset.open); }
 };
-$('#btnSaved').onclick = () => { paintList(); $('#savedSheet').classList.remove('hidden'); };
+$('#listBody').onkeydown = (e) => { if (e.key === 'Enter' && e.target.dataset.open) e.target.click(); };
+$('#listSearch').oninput = () => paintList();
+$('#btnSaved').onclick = () => { $('#listSearch').value = ''; paintList(); $('#savedSheet').classList.remove('hidden'); };
 $('#listSeg').onclick = (e) => { const b = e.target.closest('button'); if (b) { listMode = b.dataset.l; paintList(); } };
 
 // close buttons + tap outside
