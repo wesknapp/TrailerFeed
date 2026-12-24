@@ -1,4 +1,4 @@
-/* TrailerFeed — swipeable feed of fresh movie trailers (TMDB + YouTube).
+/* TrailerFeed — swipeable feed of fresh film and TV trailers (TMDB + YouTube).
    Everything (key, taste, history) is stored in this browser's localStorage. */
 'use strict';
 
@@ -14,7 +14,8 @@ const LS = {
 };
 
 let apiKey = LS.get('key', '');
-let filters = Object.assign({ sort: 'rec', windowDays: 30, release: 'new', yearFrom: new Date().getFullYear() - 3, yearTo: new Date().getFullYear(), lang: 'en', genres: [], hideWatched: true }, LS.get('filters', {}));
+let filters = Object.assign({ sort: 'rec', windowDays: 30, release: 'new', yearFrom: new Date().getFullYear() - 3, yearTo: new Date().getFullYear(), lang: 'en', genres: [], hideWatched: true, kinds: ['movie'] }, LS.get('filters', {}));
+if (!Array.isArray(filters.kinds) || !filters.kinds.length) filters.kinds = ['movie'];
 if (filters.release === 'all') filters.release = 'new'; // old 'Any' setting let classic films in; reset to the default
 let taste = LS.get('taste', {});        // genreId -> weight
 let history = LS.get('history', {});    // movieId -> summary (watched trailers)
@@ -23,9 +24,14 @@ let views = LS.get('views', null);
 if (!views) { views = {}; Object.values(history).forEach((h) => { if (h.key) views[h.key] = 1; }); LS.set('views', views); }
 const SHOW_MAX = 2;
 const countedThisSession = new Set();
-let liked = LS.get('liked', {});        // movieId -> summary
-let disliked = LS.get('disliked', {});  // movieId -> 1
-let genres = LS.get('genres', []);      // [{id,name}]
+let liked = LS.get('liked', {});        // uid -> summary
+let disliked = LS.get('disliked', {});  // uid -> 1
+let genres = LS.get('genres2', []);     // [{id, name, kinds: ['movie','tv']}] (films and TV merged)
+// Films and TV shows can share an id number on TMDB, so everything is keyed by a "uid": films keep their plain id
+// (so lists saved before TV was added still match) and TV shows are "tv" + id.
+const uidOf = (m) => (m.kind === 'tv' ? 'tv' + m.id : String(m.id));
+const uidOk = (u) => /^(tv)?\d{1,9}$/.test(String(u));
+const keyOf = (x) => (uidOk(x.uid) ? x.uid : String(x.id)); // for saved summaries (older ones have no uid)
 let muted = true;
 // Country for release dates, age ratings and streaming services. Most users are in the UK, so that's the fallback.
 const REGIONS = { GB: 'United Kingdom', IE: 'Ireland', US: 'United States', CA: 'Canada', AU: 'Australia', NZ: 'New Zealand',
@@ -39,10 +45,10 @@ const flag = (cc) => cc.replace(/./g, (c) => String.fromCodePoint(127397 + c.cha
 
 const $ = (s) => document.querySelector(s);
 const feed = $('#feed');
-const items = new Map();                // movieId -> movie object
-let page = 0, exhausted = false, loading = false;
-// Which TMDB result pages we've loaded this session, and how many exist for the current filters.
-const pagesDone = new Set(); let totalPages = 0;
+const items = new Map();                // uid -> title object
+let exhausted = false, loading = false;
+// One page-tracker per kind of title being shown (films and/or TV), so a mixed feed can take turns between them.
+let sources = []; let srcTurn = 0;
 const seen = new Set();
 let active = null, activeSince = 0;
 
@@ -108,9 +114,8 @@ $('#keySave').onclick = async () => {
   if (!k) return;
   $('#keySave').textContent = 'Checking…';
   try {
-    const g = await tmdb('/genre/movie/list', { language: 'en-US' }, k);
+    await loadGenres(k);
     apiKey = k; LS.set('key', k);
-    genres = g.genres; LS.set('genres', genres);
     $('#setup').classList.add('hidden');
     resetFeed();
   } catch (e) {
@@ -120,31 +125,108 @@ $('#keySave').onclick = async () => {
 };
 
 // ---------- feed loading ----------
-function discoverParams() {
-  const now = Date.now();
+function discoverParams(kind, page) {
+  const now = Date.now(), tv = kind === 'tv';
   // TMDB does the ordering across all pages; 'rec' and 'trailer' are then re-ordered within each batch (see rank)
-  const SORT_BY = { rec: 'popularity.desc', popular: 'popularity.desc', oldest: 'primary_release_date.asc', newest: 'primary_release_date.desc',
-    trailer: 'popularity.desc', rated: 'vote_average.desc' };
-  const p = { sort_by: SORT_BY[filters.sort] || 'popularity.desc', include_adult: 'false', include_video: 'false', language: 'en-US', page };
-  // Movie release date: 'new' = out in the last 3 months or coming soon, 'year' = last 12 months or coming soon,
-  // 'upcoming' = not out yet, 'any' = every year (old films whose trailers were re-uploaded can show up)
+  const SORT_BY = { rec: 'popularity.desc', popular: 'popularity.desc', trailer: 'popularity.desc', rated: 'vote_average.desc',
+    oldest: tv ? 'first_air_date.asc' : 'primary_release_date.asc', newest: tv ? 'first_air_date.desc' : 'primary_release_date.desc' };
+  const p = { sort_by: SORT_BY[filters.sort] || 'popularity.desc', include_adult: 'false', language: 'en-US', page };
+  if (!tv) p.include_video = 'false';
+  // Release date: 'new' = out in the last 3 months or coming soon, 'year' = last 12 months or coming soon,
+  // 'upcoming' = not out yet, 'any' = every year, 'range' = already out, between two chosen years.
+  // For TV, new/past year/coming soon look at when EPISODES air, so returning shows with a new season count too;
+  // a year range looks at when the show first aired.
+  const D = tv ? 'air_date' : 'primary_release_date';
   const back = { new: 90, year: 365 }[filters.release];
   if (back) {
-    p['primary_release_date.gte'] = ymd(new Date(now - back * DAY));
-    p['primary_release_date.lte'] = ymd(new Date(now + 540 * DAY));
+    p[D + '.gte'] = ymd(new Date(now - back * DAY));
+    p[D + '.lte'] = ymd(new Date(now + 540 * DAY));
   } else if (filters.release === 'upcoming') {
-    p['primary_release_date.gte'] = ymd(new Date(now + DAY));
-    p['primary_release_date.lte'] = ymd(new Date(now + 540 * DAY));
+    p[D + '.gte'] = ymd(new Date(now + DAY));
+    p[D + '.lte'] = ymd(new Date(now + 540 * DAY));
   } else if (filters.release === 'range') {
-    // films already out, released between the two chosen years
-    const [from, to] = yearRange();
-    p['primary_release_date.gte'] = from + '-01-01';
-    p['primary_release_date.lte'] = [to + '-12-31', ymd(new Date())].sort()[0];
+    const [from, to] = yearRange(), F = tv ? 'first_air_date' : 'primary_release_date';
+    p[F + '.gte'] = from + '-01-01';
+    p[F + '.lte'] = [to + '-12-31', ymd(new Date())].sort()[0];
   }
-  if (filters.sort === 'rated') p['vote_count.gte'] = 50; // skip films rated 10/10 by two people
+  if (filters.sort === 'rated') p['vote_count.gte'] = 50; // skip titles rated 10/10 by two people
   if (filters.lang) p.with_original_language = filters.lang;
-  if (filters.genres.length) p.with_genres = filters.genres.join('|'); // OR
+  const gs = genresFor(kind);
+  if (gs.length) p.with_genres = gs.join('|'); // OR
   return p;
+}
+
+// ---------- films + TV helpers ----------
+// TMDB uses different genre lists for films and TV; these line up the ones that mean the same thing.
+const GENRE_MOVIE_TO_TV = { 28: 10759, 12: 10759, 878: 10765, 14: 10765, 10752: 10768 };
+const GENRE_TV_TO_MOVIE = { 10759: [28, 12], 10765: [878, 14], 10768: [10752] };
+const genreKinds = (id) => (genres.find((g) => g.id === id)?.kinds || ['movie']);
+function genresFor(kind) {
+  const out = new Set();
+  for (const id of filters.genres) {
+    if (!genres.length || genreKinds(id).includes(kind)) out.add(id);
+    else if (kind === 'tv' && GENRE_MOVIE_TO_TV[id]) out.add(GENRE_MOVIE_TO_TV[id]);
+    else if (kind === 'movie') (GENRE_TV_TO_MOVIE[id] || []).forEach((x) => out.add(x));
+  }
+  return [...out];
+}
+async function loadGenres(key) {
+  const [mv, tv] = await Promise.all([tmdb('/genre/movie/list', { language: 'en-US' }, key),
+    tmdb('/genre/tv/list', { language: 'en-US' }, key).catch(() => ({ genres: [] }))]);
+  const map = new Map();
+  for (const [kind, list] of [['movie', mv.genres || []], ['tv', tv.genres || []]]) {
+    for (const g of list) { const e = map.get(g.id) || { id: g.id, name: g.name, kinds: [] }; e.kinds.push(kind); map.set(g.id, e); }
+  }
+  genres = [...map.values()]; LS.set('genres2', genres);
+}
+// A list result from /discover or /search, as one common shape
+function normalize(r, kind) {
+  if (kind !== 'tv') return { ...r, kind: 'movie' };
+  return { kind: 'tv', id: r.id, title: r.name || r.original_name || '', overview: r.overview, release_date: r.first_air_date || '',
+    genre_ids: r.genre_ids || (r.genres || []).map((g) => g.id), backdrop_path: r.backdrop_path, poster_path: r.poster_path,
+    vote_count: r.vote_count, vote_average: r.vote_average };
+}
+function fetchDetails(kind, id) {
+  return tmdb(`/${kind === 'tv' ? 'tv' : 'movie'}/${+id}`, { language: 'en-US',
+    append_to_response: kind === 'tv' ? 'videos,content_ratings,watch/providers' : 'videos,release_dates,watch/providers' });
+}
+// Adds the trailer, release info and streaming services from a details call; null if there's no usable trailer.
+function withDetails(m, v) {
+  const t = pickTrailer(v.videos?.results);
+  if (!t) return null;
+  Object.assign(m, { trailer: t, providers: v['watch/providers']?.results?.[region] || null });
+  if (m.kind === 'tv') m.tvInfo = tvRelease(v); else m.local = localRelease(v);
+  return m;
+}
+function tvRelease(v) {
+  const n = v.next_episode_to_air, l = v.last_episode_to_air;
+  return { cert: (v.content_ratings?.results || []).find((r) => r.iso_3166_1 === region)?.rating || '',
+    status: v.status || '', seasons: v.number_of_seasons || 0, first: v.first_air_date || '',
+    next: n && n.air_date ? { date: n.air_date, season: n.season_number, episode: n.episode_number } : null,
+    last: l && l.air_date ? { date: l.air_date, season: l.season_number } : null };
+}
+// TV: check the window against episode dates (list results only carry the first-aired date)
+function tvInWindow(m) {
+  const T = m.tvInfo; if (!T) return true;
+  const today = ymd(new Date()), nextD = T.next?.date || '', lastD = T.last?.date || '';
+  if (filters.release === 'upcoming') return nextD > today || T.first > today;
+  const back = { new: 90, year: 365 }[filters.release];
+  if (back) { const from = ymd(new Date(Date.now() - back * DAY)); return nextD >= today || lastD >= from || T.first >= from; }
+  return true;
+}
+function makeSources() {
+  const kinds = filters.kinds.filter((k) => k === 'movie' || k === 'tv');
+  sources = (kinds.length ? kinds : ['movie']).map((kind) => ({ kind, pagesDone: new Set(), total: 0, done: false }));
+  // a genre with no match for a kind (e.g. "Reality" for films) leaves that kind out rather than showing everything
+  if (filters.genres.length) sources.forEach((s) => { if (!genresFor(s.kind).length) s.done = true; });
+  srcTurn = 0;
+}
+function nextSource() {
+  for (let i = 0; i < sources.length; i++) {
+    const s = sources[(srcTurn + i) % sources.length];
+    if (!s.done) { srcTurn = (srcTurn + i + 1) % sources.length; return s; }
+  }
+  return null;
 }
 
 function pickTrailer(vids) {
@@ -168,6 +250,7 @@ function yearRange() {
 function inRelease(m) {
   const back = { new: 90, year: 365 }[filters.release];
   const d = m.release_date;
+  if (m.kind === 'tv' && filters.release !== 'range') return true; // TV episode dates are checked after details (tvInWindow)
   if (filters.release === 'range') {
     const [from, to] = yearRange();
     return !!d && d <= ymd(new Date()) && d >= from + '-01-01' && d <= to + '-12-31';
@@ -204,10 +287,11 @@ function rank(batch) {
 //    next few unloaded pages), so you don't get the same opening trailers every time.
 //  - Surprise me: any page, in random order. Capped so it stays among films that are likely to have trailers.
 //  - Other sorts: strictly in order, since the order is the point.
-function nextPage() {
+function nextPage(src) {
+  const { pagesDone, total } = src;
   const mode = filters.sort === 'random' ? 'random' : filters.sort === 'rec' ? 'mixed' : 'order';
   const cap = mode === 'random' ? (filters.release === 'any' || filters.release === 'year' || filters.release === 'range' ? 60 : 500) : 500;
-  const last = totalPages ? Math.min(totalPages, cap) : 0;
+  const last = total ? Math.min(total, cap) : 0;
   if (mode === 'order' || (!last && mode === 'mixed' && pagesDone.size)) {
     let p = 1; while (pagesDone.has(p)) p++;
     return !last || p <= last ? p : 0;
@@ -228,24 +312,22 @@ async function loadMore() {
   let added = 0, tried = 0;
   try {
     while (added < 5 && tried < maxPages && !exhausted) {
-      page = nextPage(); tried++;
-      if (!page) { exhausted = true; break; }
-      const data = await tmdb('/discover/movie', discoverParams());
-      pagesDone.add(page);
-      totalPages = Math.min(data.total_pages || 0, 500);
-      if (!totalPages || !nextPage()) exhausted = true; // no results at all, or every page loaded
-      if (filters.sort === 'random') data.results.sort(() => Math.random() - 0.5);
-      const cands = data.results.filter((m) => !seen.has(m.id) && !disliked[m.id] && inRelease(m));
-      cands.forEach((m) => seen.add(m.id));
-      const withVids = await Promise.all(cands.map(async (m) => {
-        try {
-          // one call: trailers + per-country release dates + streaming services (JustWatch data via TMDB)
-          const v = await tmdb(`/movie/${m.id}`, { language: 'en-US', append_to_response: 'videos,release_dates,watch/providers' });
-          const t = pickTrailer(v.videos?.results);
-          return t ? Object.assign(m, { trailer: t, local: localRelease(v), providers: v['watch/providers']?.results?.[region] || null }) : null;
-        } catch { return null; }
-      }));
-      const batch = rank(withVids.filter(Boolean).filter(inWindow).filter((m) => !(filters.hideWatched && (views[m.trailer.key] || 0) >= SHOW_MAX)));
+      const src = nextSource(); tried++;
+      if (!src) { exhausted = true; break; }
+      const page = nextPage(src);
+      if (!page) { src.done = true; if (!sources.some((s) => !s.done)) exhausted = true; continue; }
+      const data = await tmdb(`/discover/${src.kind}`, discoverParams(src.kind, page));
+      src.pagesDone.add(page);
+      src.total = Math.min(data.total_pages || 0, 500);
+      if (!src.total || !nextPage(src)) src.done = true; // no results at all, or every page loaded
+      if (!sources.some((s) => !s.done)) exhausted = true;
+      const results = (data.results || []).map((r) => normalize(r, src.kind));
+      if (filters.sort === 'random') results.sort(() => Math.random() - 0.5);
+      const cands = results.filter((m) => !seen.has(uidOf(m)) && !disliked[uidOf(m)] && inRelease(m));
+      cands.forEach((m) => seen.add(uidOf(m)));
+      // one call each: trailers + release dates / air dates + age rating + streaming services (JustWatch data via TMDB)
+      const withVids = await Promise.all(cands.map(async (m) => { try { return withDetails(m, await fetchDetails(m.kind, m.id)); } catch { return null; } }));
+      const batch = rank(withVids.filter(Boolean).filter(inWindow).filter(tvInWindow).filter((m) => !(filters.hideWatched && (views[m.trailer.key] || 0) >= SHOW_MAX)));
       batch.forEach((m) => { renderCard(m); added++; });
     }
   } catch (e) {
@@ -269,7 +351,7 @@ function resetFeed() {
   if (active) deactivate(active);
   feed.innerHTML = '';
   feed.scrollTop = 0;
-  page = 0; exhausted = false; seen.clear(); items.clear(); pagesDone.clear(); totalPages = 0;
+  exhausted = false; seen.clear(); items.clear(); makeSources();
   updateFilterLabel();
   loadMore();
 }
@@ -286,7 +368,20 @@ function localRelease(v) {
 const daysFrom = (d) => Math.round((new Date(d + 'T00:00:00') - new Date(ymd(new Date()) + 'T00:00:00')) / DAY);
 
 // Works out the headline release line for a card and what buttons make sense.
+function tvReleaseInfo(m) {
+  const T = m.tvInfo || {}, P = m.providers, today = ymd(new Date());
+  const streaming = (P?.flatrate || []).map((p) => p.provider_name).slice(0, 3);
+  const r = { streaming, canRent: !!(P?.rent || P?.buy), showtimes: false, cert: T.cert || '' };
+  const n = T.next, s = T.seasons, seasons = `${s} season${s === 1 ? '' : 's'}`;
+  if (T.first && T.first > today) Object.assign(r, { text: `Premieres ${fmtDate(T.first)}`, soon: true, calDate: T.first, calKind: 'series premiere' });
+  else if (n && n.episode === 1) Object.assign(r, { text: `Season ${n.season} premieres ${fmtDate(n.date)}`, soon: true, calDate: n.date, calKind: `season ${n.season} premiere` });
+  else if (n) Object.assign(r, { text: `Airing now · next episode ${fmtDate(n.date)}`, now: true, calDate: n.date, calKind: 'next episode' });
+  else if (/ended|cancel/i.test(T.status || '')) r.text = s ? `Ended · ${seasons}` : 'Ended';
+  else if (s) r.text = seasons + (T.last ? ' · last aired ' + fmtDate(T.last.date) : '');
+  return r;
+}
 function releaseInfo(m) {
+  if (m.kind === 'tv') return tvReleaseInfo(m);
   const L = m.local || { cc: region }, P = m.providers, today = ymd(new Date());
   const f = flag(L.cc), name = L.cc === 'GB' ? 'UK' : L.cc;
   const streaming = (P?.flatrate || []).map((p) => p.provider_name).slice(0, 3);
@@ -308,7 +403,7 @@ function calEvent(x) { // x: { id, title, calDate, calKind, key }
   const start = x.calDate.replace(/-/g, '');
   const endD = new Date(x.calDate + 'T00:00:00Z'); endD.setUTCDate(endD.getUTCDate() + 1);
   const end = endD.toISOString().slice(0, 10).replace(/-/g, '');
-  const title = `🎬 ${x.title} – ${x.calKind}`;
+  const title = `${x.kind === 'tv' ? '📺' : '🎬'} ${x.title} – ${x.calKind}`;
   const details = `Trailer: https://www.youtube.com/watch?v=${x.key}\nShowtimes: ${showtimesUrl(x.title)}\nRelease dates can move – check nearer the time.`;
   return { start, end, title, details };
 }
@@ -354,10 +449,11 @@ const showtimesUrl = (title) => 'https://www.google.com/search?q=' +
 
 // ---------- cards ----------
 function renderCard(m, after) {
-  items.set(m.id, m);
+  const uid = uidOf(m);
+  items.set(uid, m);
   const el = document.createElement('section');
   el.className = 'card';
-  el.dataset.id = m.id;
+  el.dataset.id = uid;
   const back = img('w780', m.backdrop_path) || img('w500', m.poster_path);
   const ri = m.rel = releaseInfo(m);
   const g = (m.genre_ids || []).map(genreName).filter(Boolean).slice(0, 3).join(' · ');
@@ -368,6 +464,7 @@ function renderCard(m, after) {
     <div class="info">
       <h2>${esc(m.title)}</h2>
       <div class="meta">
+        ${m.kind === 'tv' ? '<span class="kind">📺 TV series</span>' : ''}
         ${ri.text ? `<span class="badge ${ri.soon ? 'soon' : ri.now ? 'now' : ''}">${esc(ri.text)}</span>` : ''}
         ${ri.cert ? `<span class="cert">${esc(ri.cert)}</span>` : ''}
         <span>🎞 ${esc(m.trailer.type)} ${relTime(m.trailer.published_at)}</span>
@@ -384,7 +481,7 @@ function renderCard(m, after) {
       ${m.why ? `<div class="why">✨ ${esc(m.why)}</div>` : ''}
     </div>
     <div class="actions">
-      <button data-act="like" class="${liked[m.id] ? 'liked' : ''}"><span class="ico">♥</span>Save</button>
+      <button data-act="like" class="${liked[uid] ? 'liked' : ''}"><span class="ico">♥</span>Save</button>
       <button data-act="nope"><span class="ico">👎</span>Not for me</button>
       <button data-act="yt"><span class="ico">↗</span>YouTube</button>
     </div>`;
@@ -393,7 +490,7 @@ function renderCard(m, after) {
   el.querySelector('.stage').onclick = () => { if (active !== el) el.scrollIntoView({ behavior: 'smooth' }); };
   el.querySelector('.chips-row')?.addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
-    if (b.dataset.act === 'cal') openCal({ id: m.id, title: m.title, key: m.trailer.key, calDate: ri.calDate, calKind: ri.calKind });
+    if (b.dataset.act === 'cal') openCal({ id: uid, kind: m.kind, title: m.title, key: m.trailer.key, calDate: ri.calDate, calKind: ri.calKind });
     else if (b.dataset.act === 'times') openExt(showtimesUrl(m.title));
   });
   el.querySelector('.actions').onclick = (e) => {
@@ -408,7 +505,7 @@ function renderCard(m, after) {
   return el;
 }
 
-const summary = (m) => ({ id: m.id, title: m.title, poster: m.poster_path, date: m.release_date, key: m.trailer.key, t: Date.now(),
+const summary = (m) => ({ id: m.id, uid: uidOf(m), kind: m.kind || 'movie', title: m.title, poster: m.poster_path, date: m.release_date, key: m.trailer.key, t: Date.now(),
   calDate: m.rel?.calDate || null, calKind: m.rel?.calKind || '', relText: m.rel?.text || '' });
 
 function adjust(m, delta) {
@@ -416,12 +513,13 @@ function adjust(m, delta) {
   LS.set('taste', taste);
 }
 function toggleLike(m, btn) {
-  if (liked[m.id]) { delete liked[m.id]; adjust(m, -2); btn.classList.remove('liked'); }
-  else { liked[m.id] = summary(m); adjust(m, 2); btn.classList.add('liked'); }
+  const uid = uidOf(m);
+  if (liked[uid]) { delete liked[uid]; adjust(m, -2); btn.classList.remove('liked'); }
+  else { liked[uid] = summary(m); adjust(m, 2); btn.classList.add('liked'); }
   LS.set('liked', liked);
 }
 function nope(m, el) {
-  disliked[m.id] = 1; LS.set('disliked', disliked);
+  disliked[uidOf(m)] = 1; LS.set('disliked', disliked);
   adjust(m, -1.5);
   const next = el.nextElementSibling;
   if (next) next.scrollIntoView({ behavior: 'smooth' });
@@ -478,7 +576,7 @@ function bindScrub(el) {
   sc.addEventListener('click', (e) => e.stopPropagation());
 }
 function mountPlayer(el) {
-  const m = items.get(+el.dataset.id); if (!m) return;
+  const m = items.get(el.dataset.id); if (!m) return;
   const stage = el.querySelector('.stage');
   if (stage.querySelector('iframe')) return;
   const k = m.trailer.key;
@@ -548,7 +646,7 @@ function deactivate(el) {
   if (active !== el) return;
   unmountPlayer(el);
   el.classList.remove('calm');
-  learn(items.get(+el.dataset.id), Date.now() - activeSince, played);
+  learn(items.get(el.dataset.id), Date.now() - activeSince, played);
   active = null;
 }
 
@@ -563,7 +661,7 @@ function learn(m, ms, pl) {
     LS.set('views', views);
   }
   if (s >= 15) {
-    history[m.id] = summary(m); LS.set('history', history);
+    history[uidOf(m)] = summary(m); LS.set('history', history);
     adjust(m, s >= 45 ? 1 : 0.5);
   } else if (wall < 2.5) { // flicked straight past
     adjust(m, -0.2);
@@ -656,10 +754,12 @@ let draft = null;
 function updateFilterLabel() {
   const SORT_LABEL = { random: 'Surprise', popular: 'Popular', oldest: 'Oldest first', newest: 'Newest first', trailer: 'New trailers', rated: 'Top rated' };
   let t = REL_LABEL[filters.release] || 'New';
+  const kinds = filters.kinds || ['movie'];
   if (filters.release === 'range') { const [f, to] = yearRange(); t = f === to ? String(f) : `${f}–${to}`; }
   if (SORT_LABEL[filters.sort]) t += ' · ' + SORT_LABEL[filters.sort];
   if (filters.genres.length === 1) t += ' · ' + (genreName(filters.genres[0]) || '');
   else if (filters.genres.length > 1) t += ' · ' + filters.genres.length + ' genres';
+  if (kinds.includes('tv')) t = (kinds.includes('movie') ? '🎬📺 ' : '📺 ') + t;
   $('#filterLabel').textContent = t;
 }
 function paintSheet() {
@@ -671,12 +771,23 @@ function paintSheet() {
   const lo = Math.min(draft.yearFrom, draft.yearTo), hi = Math.max(draft.yearFrom, draft.yearTo);
   document.querySelectorAll('#yearPresets button').forEach((b) => b.classList.toggle('on', +b.dataset.from === lo && +b.dataset.to === hi));
   document.querySelectorAll('#langSeg button').forEach((b) => b.classList.toggle('on', b.dataset.lang === (draft.lang || '')));
-  $('#genreChips').innerHTML = genres.map((g) => `<button data-g="${g.id}" class="${draft.genres.includes(g.id) ? 'on' : ''}">${esc(g.name)}</button>`).join('');
+  document.querySelectorAll('#kindSeg button').forEach((b) => b.classList.toggle('on', draft.kinds.includes(b.dataset.k)));
+  // only show genres that apply to what's being shown
+  $('#genreChips').innerHTML = genres.filter((g) => (g.kinds || ['movie']).some((k) => draft.kinds.includes(k))).map((g) => `<button data-g="${g.id}" class="${draft.genres.includes(g.id) ? 'on' : ''}">${esc(g.name)}</button>`).join('');
   $('#hideWatched').checked = draft.hideWatched;
 }
 $('#btnFilters').onclick = () => { draft = JSON.parse(JSON.stringify(filters)); paintSheet();
   $('#regionSel').value = region; paintCinema(region, cinema.chain); $('#placeInput').value = cinema.place; $('#filterSheet').classList.remove('hidden'); };
 $('#windowSeg').onclick = (e) => { const b = e.target.closest('button'); if (b) { draft.windowDays = +b.dataset.w; paintSheet(); } };
+$('#kindSeg').onclick = (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  const k = b.dataset.k, on = draft.kinds.includes(k);
+  if (on && draft.kinds.length === 1) return; // keep at least one ticked
+  draft.kinds = on ? draft.kinds.filter((x) => x !== k) : [...draft.kinds, k];
+  // drop selected genres that no longer apply to anything shown
+  draft.genres = draft.genres.filter((id) => !genres.length || genreKinds(id).some((x) => draft.kinds.includes(x)));
+  paintSheet();
+};
 $('#sortSeg').onclick = (e) => { const b = e.target.closest('button'); if (b) { draft.sort = b.dataset.s; paintSheet(); } };
 // Year range: two dropdowns plus one-tap presets
 (function setupYears() {
@@ -732,18 +843,17 @@ let listMode = 'liked';
 // ---------- open any film's trailer in the feed (search results, watchlist) ----------
 // Fetches the film, puts its card right after the one you're on (or jumps to it if it's already in the feed)
 // and scrolls there, so it plays like any other trailer. Swiping on carries on with the normal feed.
-async function showMovie(id) {
-  const existing = feed.querySelector(`.card[data-id="${+id}"]`);
+async function showTitle(uid) {
+  uid = String(uid); if (!uidOk(uid)) return;
+  const kind = uid.startsWith('tv') ? 'tv' : 'movie', id = +uid.replace('tv', '');
+  const existing = feed.querySelector(`.card[data-id="${uid}"]`);
   if (existing) { existing.scrollIntoView({ behavior: 'smooth' }); return; }
   status('Loading trailer…');
   try {
-    const v = await tmdb(`/movie/${+id}`, { language: 'en-US', append_to_response: 'videos,release_dates,watch/providers' });
-    const t = pickTrailer(v.videos?.results);
-    if (!t) { status('Sorry, there’s no trailer for “' + (v.title || 'that film') + '” yet.'); setTimeout(() => status(''), 3500); return; }
-    const m = { id: v.id, title: v.title, overview: v.overview, release_date: v.release_date, backdrop_path: v.backdrop_path, poster_path: v.poster_path,
-      vote_count: v.vote_count, vote_average: v.vote_average, genre_ids: (v.genres || []).map((g) => g.id),
-      trailer: t, local: localRelease(v), providers: v['watch/providers']?.results?.[region] || null };
-    seen.add(m.id);
+    const v = await fetchDetails(kind, id);
+    const m = withDetails(normalize({ ...v, genre_ids: (v.genres || []).map((g) => g.id) }, kind), v);
+    if (!m) { status('Sorry, there’s no trailer for “' + (v.title || v.name || 'that title') + '” yet.'); setTimeout(() => status(''), 3500); return; }
+    seen.add(uid);
     feed.querySelector('.empty')?.remove();
     const el = renderCard(m, active);
     status('');
@@ -762,16 +872,17 @@ function openSearch() {
 async function runSearch() {
   const q = $('#searchInput').value.trim();
   const seq = ++searchSeq;
-  if (q.length < 2) { $('#searchResults').innerHTML = '<div class="none">Type a film’s name to find its trailer.</div>'; return; }
+  if (q.length < 2) { $('#searchResults').innerHTML = '<div class="none">Type a film or TV show’s name to find its trailer.</div>'; return; }
   $('#searchResults').innerHTML = '<div class="none">Searching…</div>';
   try {
-    const data = await tmdb('/search/movie', { query: q.slice(0, 100), language: 'en-US', include_adult: 'false', page: 1 });
+    const data = await tmdb('/search/multi', { query: q.slice(0, 100), language: 'en-US', include_adult: 'false', page: 1 });
     if (seq !== searchSeq) return; // a newer search has started
-    const rs = (data.results || []).slice(0, 20);
+    const rs = (data.results || []).filter((x) => x.media_type === 'movie' || x.media_type === 'tv').slice(0, 20)
+      .map((x) => ({ ...normalize(x, x.media_type), poster: x.poster_path })).map((x) => ({ ...x, uid: uidOf(x) }));
     $('#searchResults').innerHTML = rs.length ? rs.map((x) => `
-      <div class="row" data-open="${+x.id}" role="button" tabindex="0" aria-label="Play trailer for ${esc(x.title)}">
-        ${img('w92', x.poster_path) ? `<img src="${img('w92', x.poster_path)}" alt="" loading="lazy">` : '<div class="noimg"></div>'}
-        <div><div class="t">${esc(x.title)}</div><div class="s">${esc((x.release_date || '').slice(0, 4) || 'Year unknown')}${liked[x.id] ? ' · ♥ In your watchlist' : ''}</div></div>
+      <div class="row" data-open="${esc(x.uid)}" role="button" tabindex="0" aria-label="Play trailer for ${esc(x.title)}">
+        ${img('w92', x.poster) ? `<img src="${img('w92', x.poster)}" alt="" loading="lazy">` : '<div class="noimg"></div>'}
+        <div><div class="t">${esc(x.title)}</div><div class="s">${x.kind === 'tv' ? '📺 TV series · ' : '🎬 '}${esc((x.release_date || '').slice(0, 4) || 'Year unknown')}${liked[x.uid] ? ' · ♥ In your watchlist' : ''}</div></div>
         <div class="row-btns"><span class="play">▶</span></div>
       </div>`).join('') : `<div class="none">No films found for “${esc(q)}”.</div>`;
   } catch {
@@ -784,7 +895,7 @@ $('#searchInput').onkeydown = (e) => { if (e.key === 'Enter') { clearTimeout(sea
 $('#searchResults').onclick = (e) => {
   const row = e.target.closest('[data-open]'); if (!row) return;
   $('#searchSheet').classList.add('hidden');
-  showMovie(+row.dataset.open);
+  showTitle(row.dataset.open);
 };
 $('#searchResults').onkeydown = (e) => { if (e.key === 'Enter' && e.target.dataset.open) e.target.click(); };
 
@@ -799,11 +910,11 @@ function paintList() {
   if (q) src = src.filter((x) => String(x.title).toLowerCase().includes(q));
   const empty = q ? 'Nothing in this list matches “' + esc(q) + '”.' : { liked: 'Tap ♥ Save on a trailer, or find a film with 🔍, to add it here.', soon: 'Saved movies that aren\'t out yet show here, soonest first.', watched: 'Trailers you watch for 15s+ show up here.' }[listMode];
   $('#listBody').innerHTML = src.length ? src.map((x) => `
-    <div class="row" data-open="${+x.id}" role="button" tabindex="0" aria-label="Play trailer for ${esc(x.title)}">
+    <div class="row" data-open="${esc(keyOf(x))}" role="button" tabindex="0" aria-label="Play trailer for ${esc(x.title)}">
       ${img('w92', x.poster) ? `<img src="${img('w92', x.poster)}" alt="" loading="lazy">` : '<div class="noimg"></div>'}
-      <div><div class="t">${esc(x.title)}</div><div class="s">${esc(x.relText || (x.date ? fmtDate(x.date) : ''))}${listMode === 'soon' ? ' · in ' + daysFrom(when(x)) + ' days' : ''}</div></div>
+      <div><div class="t">${esc(x.title)}</div><div class="s">${x.kind === 'tv' ? '📺 ' : ''}${esc(x.relText || (x.date ? fmtDate(x.date) : ''))}${listMode === 'soon' ? ' · in ' + daysFrom(when(x)) + ' days' : ''}</div></div>
       <div class="row-btns">
-        ${when(x) && when(x) > today ? `<button data-cal="${+x.id}" aria-label="Add to calendar">📅</button>` : ''}
+        ${when(x) && when(x) > today ? `<button data-cal="${esc(keyOf(x))}" aria-label="Add to calendar">📅</button>` : ''}
         <span class="play">▶</span>
       </div>
     </div>`).join('') : `<div class="none">${empty}</div>`;
@@ -812,10 +923,10 @@ $('#listBody').onclick = (e) => {
   const b = e.target.closest('[data-cal]');
   if (b) {
     const x = liked[b.dataset.cal] || history[b.dataset.cal]; if (!x) return;
-    return openCal({ id: x.id, title: x.title, key: x.key, calDate: x.calDate || x.date, calKind: x.calKind || 'release' });
+    return openCal({ id: keyOf(x), kind: x.kind, title: x.title, key: x.key, calDate: x.calDate || x.date, calKind: x.calKind || 'release' });
   }
   const row = e.target.closest('[data-open]');
-  if (row) { $('#savedSheet').classList.add('hidden'); showMovie(+row.dataset.open); }
+  if (row) { $('#savedSheet').classList.add('hidden'); showTitle(row.dataset.open); }
 };
 $('#listBody').onkeydown = (e) => { if (e.key === 'Enter' && e.target.dataset.open) e.target.click(); };
 $('#listSearch').oninput = () => paintList();
@@ -833,7 +944,7 @@ document.querySelectorAll('.sheet').forEach((s) => s.addEventListener('click', (
   if (SHARED) $('#changeKey').classList.add('hidden');
   if (!ready()) return showSetup();
   if (!genres.length) {
-    try { genres = (await tmdb('/genre/movie/list', { language: 'en-US' })).genres; LS.set('genres', genres); }
+    try { await loadGenres(); }
     catch (e) { if (e.status === 401 && !SHARED) return showSetup('Your TMDB key stopped working — paste it again.'); }
   }
   resetFeed();

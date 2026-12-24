@@ -21,6 +21,10 @@ const ROUTES = [
   { re: /^\/3\/discover\/movie$/, ttl: 30 * 60 },
   { re: /^\/3\/movie\/\d{1,9}$/, ttl: 6 * 3600 },
   { re: /^\/3\/search\/movie$/, ttl: 3600 },
+  { re: /^\/3\/search\/multi$/, ttl: 3600 },
+  { re: /^\/3\/genre\/tv\/list$/, ttl: 7 * 86400 },
+  { re: /^\/3\/discover\/tv$/, ttl: 30 * 60 },
+  { re: /^\/3\/tv\/\d{1,9}$/, ttl: 6 * 3600 },
 ];
 
 // Query parameters the app sends, each with the exact shape allowed. Anything else is dropped, and a value that
@@ -29,7 +33,7 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const PARAMS = {
   language: /^[a-z]{2}(-[A-Z]{2})?$/,
   page: /^([1-9]\d?|[1-4]\d\d|500)$/,
-  sort_by: /^(popularity|primary_release_date|vote_average)\.(asc|desc)$/,
+  sort_by: /^(popularity|primary_release_date|first_air_date|vote_average)\.(asc|desc)$/,
   include_adult: /^false$/,
   include_video: /^(true|false)$/,
   region: /^[A-Z]{2}$/,
@@ -37,8 +41,12 @@ const PARAMS = {
   with_original_language: /^[a-z]{2}$/,
   'primary_release_date.gte': DATE,
   'primary_release_date.lte': DATE,
+  'first_air_date.gte': DATE,
+  'first_air_date.lte': DATE,
+  'air_date.gte': DATE,
+  'air_date.lte': DATE,
   'vote_count.gte': /^\d{1,5}$/,
-  append_to_response: /^(videos|release_dates|watch\/providers)(,(videos|release_dates|watch\/providers)){0,2}$/,
+  append_to_response: /^(videos|release_dates|content_ratings|watch\/providers)(,(videos|release_dates|content_ratings|watch\/providers)){0,3}$/,
   // film search text: up to 100 characters, no control characters or angle brackets
   query: /^[^\u0000-\u001f<>]{1,100}$/u,
 };

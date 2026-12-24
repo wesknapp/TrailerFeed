@@ -15,7 +15,7 @@
 <link rel="icon" href="icons/logo.svg" type="image/svg+xml">
 <link rel="icon" href="icons/favicon-32.png" sizes="32x32" type="image/png">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-<link rel="stylesheet" href="style.css?v=27">
+<link rel="stylesheet" href="style.css?v=28">
 </head>
 <body>
 
@@ -54,6 +54,12 @@
   <div class="sheet-inner">
     <div class="sheet-head"><h2>Filters</h2><button class="close" data-close="filterSheet">✕</button></div>
 
+    <h3>Show</h3>
+    <div id="kindSeg" class="seg">
+      <button data-k="movie">🎬 Films</button>
+      <button data-k="tv">📺 TV shows</button>
+    </div>
+
     <h3>Sort by</h3>
     <div id="sortSeg" class="seg">
       <button data-s="rec">Recommended for you</button>
@@ -65,12 +71,12 @@
       <button data-s="rated">Highest rated</button>
     </div>
 
-    <h3>Movie release date</h3>
+    <h3>Release date</h3>
     <div id="releaseSeg" class="seg">
       <button data-r="upcoming">Coming soon</button>
       <button data-r="new">Out in last 3 months + coming soon</button>
       <button data-r="year">Out in last year + coming soon</button>
-      <button data-r="any">All years (incl. old films)</button>
+      <button data-r="any">All years (incl. old ones)</button>
       <button data-r="range">📅 Choose years (released only)</button>
     </div>
     <div id="yearsBox" class="years hidden">
@@ -142,9 +148,9 @@
 <!-- Search -->
 <div id="searchSheet" class="sheet hidden">
   <div class="sheet-inner">
-    <div class="sheet-head"><h2>Find a film</h2><button class="close" data-close="searchSheet">✕</button></div>
-    <input id="searchInput" class="search-input" type="search" placeholder="Film title, e.g. Dune" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
-    <div id="searchResults" class="list"><div class="none">Type a film’s name to find its trailer.</div></div>
+    <div class="sheet-head"><h2>Find a film or show</h2><button class="close" data-close="searchSheet">✕</button></div>
+    <input id="searchInput" class="search-input" type="search" placeholder="Film or TV show, e.g. Dune" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+    <div id="searchResults" class="list"><div class="none">Type a film or TV show’s name to find its trailer.</div></div>
   </div>
 </div>
 
@@ -159,7 +165,7 @@
   </div>
 </div>
 
-<script src="config.js?v=27"></script>
-<script src="app.js?v=27"></script>
+<script src="config.js?v=28"></script>
+<script src="app.js?v=28"></script>
 </body>
 </html>
